@@ -1,0 +1,106 @@
+name: Validate Registry
+
+on:
+  pull_request:
+    paths:
+      - 'registry.json'
+  push:
+    branches:
+      - main
+    paths:
+      - 'registry.json'
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate registry.json
+        run: |
+          node --input-type=module << 'EOF'
+          import { readFileSync } from 'fs';
+
+          const REQUIRED_FIELDS = ['id', 'name', 'version', 'repo', 'checksum', 'signature', 'signingKey'];
+          const SEMVER_RE = /^\d+\.\d+\.\d+(-[\w.]+)?$/;
+
+          console.log('📋 Validating registry.json...\n');
+
+          let data;
+          try {
+            data = JSON.parse(readFileSync('registry.json', 'utf-8'));
+          } catch (e) {
+            console.error('❌ Invalid JSON:', e.message);
+            process.exit(1);
+          }
+
+          // Check top-level structure
+          if (!data.version || !Array.isArray(data.modules)) {
+            console.error('❌ Missing top-level "version" or "modules" array');
+            process.exit(1);
+          }
+
+          console.log(`Registry version: ${data.version}`);
+          console.log(`Modules: ${data.modules.length}\n`);
+
+          let errors = 0;
+          const ids = new Set();
+
+          for (const mod of data.modules) {
+            const prefix = `[${mod.id || 'UNKNOWN'}]`;
+
+            // Check required fields
+            for (const field of REQUIRED_FIELDS) {
+              if (!mod[field]) {
+                console.error(`${prefix} ❌ Missing required field: ${field}`);
+                errors++;
+              }
+            }
+
+            // Check for duplicate IDs
+            if (mod.id) {
+              if (ids.has(mod.id)) {
+                console.error(`${prefix} ❌ Duplicate module ID`);
+                errors++;
+              }
+              ids.add(mod.id);
+            }
+
+            // Validate version is semver-ish
+            if (mod.version && !SEMVER_RE.test(mod.version)) {
+              console.error(`${prefix} ❌ Invalid version format: ${mod.version}`);
+              errors++;
+            }
+
+            // Validate minFamiliarVersion if present
+            if (mod.minFamiliarVersion && !SEMVER_RE.test(mod.minFamiliarVersion)) {
+              console.error(`${prefix} ❌ Invalid minFamiliarVersion: ${mod.minFamiliarVersion}`);
+              errors++;
+            }
+
+            // Validate repo format
+            if (mod.repo && !mod.repo.match(/^[\w.-]+\/[\w.-]+$/)) {
+              console.error(`${prefix} ❌ Invalid repo format (expected owner/repo): ${mod.repo}`);
+              errors++;
+            }
+
+            // Note: we don't validate checksum/signature/signingKey content for placeholders
+            if (mod.checksum === 'sha256:placeholder' || mod.signature === 'ed25519:placeholder') {
+              console.log(`${prefix} ⚠️  Placeholder signatures (not yet released)`);
+            } else {
+              console.log(`${prefix} ✓ Entry valid`);
+            }
+          }
+
+          if (errors > 0) {
+            console.error(`\n❌ ${errors} error(s) found`);
+            process.exit(1);
+          }
+
+          console.log(`\n✅ All ${data.modules.length} entries valid`);
+          EOF
